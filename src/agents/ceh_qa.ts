@@ -1,10 +1,11 @@
 import { StateManager } from '../core/StateManager';
 import { CommandRunner } from '../core/CommandRunner';
 import { traceAgentCall } from '../core/telemetry';
+import { QAErrorReport } from '../core/types';
 
 export class CehQA {
   name = 'ceh_qa';
-  description = 'Запускає тести або лінтери. Перевіряє DoD, відстежує кількість ітерацій. Якщо помилка — повертає структурований об’єкт з підказками.';
+  description = 'Запускає тести, класифікує помилки, зупиняє при зацикленні.';
 
   constructor(
     private stateManager: StateManager,
@@ -14,88 +15,107 @@ export class CehQA {
   async call({ command_to_run }: { command_to_run: string }): Promise<string> {
     return traceAgentCall('qa', async () => {
       const state = this.stateManager.getState();
-
-      // Виконуємо команду
       const result = await this.commandRunner.runCommand(command_to_run);
 
-      // Якщо є помилка — збільшуємо лічильник ітерацій
-      if (result.stderr || result.stdout.includes('error') || result.stdout.includes('ERROR')) {
-        state.iteration_count = (state.iteration_count || 0) + 1;
-        const errorContext = result.stderr || result.stdout;
-        state.current_error_context = errorContext; // Зберігаємо контекст помилки
+      const hasError = result.stderr.length > 0 ||
+        result.stdout.includes('error') ||
+        result.stdout.includes('ERROR') ||
+        result.stdout.includes('FAIL');
+
+      if (!hasError) {
+        state.iteration_count = 0; // Скидаємо лічильник при успіху
         this.stateManager.updateState(state);
 
-        // Формуємо структурований вихід для ceh_coder
-        const errorType = this.classifyError(errorContext);
-        const suggestedHypotheses = this.suggestFixes(errorContext, errorType);
-
-        // Anti-Loop Protocol — логіка зупинки
-        if (state.iteration_count >= 5) {
-          return 'FATAL ERROR. Відкат до останнього коміту через 5 невдалих спроб. Виклич ceh_ask_human.';
-        } else if (state.iteration_count === 3) {
-          return JSON.stringify({
-            error_type: errorType,
-            error_context: errorContext,
-            suggested_hypotheses: suggestedHypotheses
-          }, null, 2);
-        } else {
-          // Повертаємо структурований об’єкт — це ключово!
-          return JSON.stringify({
-            error_type: errorType,
-            error_context: errorContext,
-            suggested_hypotheses: suggestedHypotheses
-          }, null, 2);
-        }
-      } else {
-        // Успіх — перевіряємо DoD
-        const dod = state.definition_of_done || [];
+        const dod = state.definition_of_done;
         if (dod.length === 0) {
-          return `✅ Команда \"${command_to_run}\" пройшла. Стан: ${state.status}.\nПримітка: Definition of Done не визначено — можливо, задача завершена?`;
+          return `✅ "${command_to_run}" пройшла. Definition of Done не визначено.`;
         }
-
-        // Проста перевірка DoD — для реального застосунку тут має бути NLP або шаблонний аналіз
-        return `✅ УСПІХ: \"${command_to_run}\" пройшов.\nВсе відповідає Definition of Done. Задачу можна завершито.`;
+        return `✅ "${command_to_run}" пройшла. Перевір Definition of Done:\n${dod.map(d => `- [ ] ${d}`).join('\n')}`;
       }
+
+      // --- ПОМИЛКА ---
+      state.iteration_count = (state.iteration_count || 0) + 1;
+      const errorContext = (result.stderr + '\n' + result.stdout).trim();
+      state.current_error_context = errorContext;
+      this.stateManager.updateState(state);
+
+      // Anti-Loop: 5 спроб = стоп
+      if (state.iteration_count >= 5) {
+        return `🛑 FATAL: ${state.iteration_count} невдалих спроб. ЗУПИНИСЬ.\nВиклич ceh_ask_human з reason="fatal_error".\nОстання помилка:\n${this.truncate(errorContext, 500)}`;
+      }
+
+      // Класифікація
+      const errorType = this.classifyError(errorContext);
+      const suggestions = this.suggestFixes(errorContext, errorType);
+
+      const report: QAErrorReport = {
+        error_type: errorType,
+        error_context: this.truncate(errorContext, 1000),
+        suggested_hypotheses: suggestions,
+      };
+
+      const prefix = state.iteration_count >= 3
+        ? `⚠️ Спроба ${state.iteration_count}/5. ЗМІНИ ПІДХІД — попередні фікси не працюють.\n\n`
+        : `❌ Спроба ${state.iteration_count}/5.\n\n`;
+
+      return prefix + JSON.stringify(report, null, 2);
     });
   }
 
-  // Проста класифікація помилок — для початку
   private classifyError(error: string): string {
-    if (error.includes('Type') && error.includes('is not assignable to')) return 'TypeScript Type Error';
-    if (error.includes('Cannot find module') || error.includes('Cannot find namespace')) return 'Module Import Error';
-    if (error.includes('Unexpected token')) return 'Syntax Error';
-    if (error.includes('Property')) return 'Property Access Error';
+    // TypeScript
+    if (error.includes('is not assignable to')) return 'TypeScript Type Error';
+    if (error.includes('Cannot find module') || error.includes('Cannot find name')) return 'Import/Reference Error';
+    if (error.includes('Unexpected token') || error.includes('SyntaxError')) return 'Syntax Error';
+    if (error.includes('Property') && error.includes('does not exist')) return 'Property Access Error';
+
+    // Runtime
+    if (error.includes('ReferenceError')) return 'Runtime Reference Error';
+    if (error.includes('TypeError')) return 'Runtime Type Error';
+    if (error.includes('RangeError')) return 'Range Error';
+
+    // System
+    if (error.includes('TIMEOUT')) return 'Timeout Error';
+    if (error.includes('ENOENT')) return 'File Not Found Error';
+    if (error.includes('EACCES') || error.includes('Permission denied')) return 'Permission Error';
+    if (error.includes('ENOMEM') || error.includes('heap out of memory')) return 'Out of Memory Error';
+
+    // Test frameworks
+    if (error.includes('AssertionError') || error.includes('expect(')) return 'Test Assertion Error';
+    if (error.includes('FAIL')) return 'Test Failure';
+
     return 'Unknown Error';
   }
 
-  // Прості підказки — розширюй за потреби
   private suggestFixes(error: string, errorType: string): string[] {
+    const suggestions: string[] = [];
+
     if (errorType === 'TypeScript Type Error') {
-      return [
-        "Missing import of interface or type from './types' or similar",
-        "API returns string but code expects number (or vice versa)",
-        "Wrong default value in destructuring assignment (e.g., userId = '0' instead of 0)"
-      ];
+      suggestions.push('Перевір типи — можливо потрібен import інтерфейсу');
+      suggestions.push('Перевір чи API повертає очікуваний тип (string vs number)');
+    } else if (errorType === 'Import/Reference Error') {
+      suggestions.push('Перевір шлях імпорту та розширення файлу');
+      suggestions.push('Перевір чи файл експортується з index.ts');
+    } else if (errorType === 'Syntax Error') {
+      suggestions.push('Перевір відсутні дужки, коми, крапки з комою');
+    } else if (errorType === 'Timeout Error') {
+      suggestions.push('Команда зависла — перевір чи не чекає на stdin або мережу');
+    } else if (errorType === 'File Not Found Error') {
+      suggestions.push('Файл не існує — перевір шлях, можливо треба create_file');
+    } else if (errorType === 'Permission Error') {
+      suggestions.push('Нема прав на файл/директорію — виклич ceh_ask_human');
+    } else if (errorType === 'Out of Memory Error') {
+      suggestions.push('Не вистачає пам\'яті — зменш обсяг даних або оптимізуй код');
+    } else {
+      suggestions.push('Прочитай error_context уважно і знайди рядок з помилкою');
+      suggestions.push('Використай ceh_researcher щоб прочитати файл з помилкою');
     }
 
-    if (errorType === 'Module Import Error') {
-      return [
-        "Missing import statement for module",
-        "Typo in file path or extension (.ts vs .js)",
-        "File is not exported from index.ts or barrel file"
-      ];
-    }
+    return suggestions;
+  }
 
-    if (errorType === 'Syntax Error') {
-      return [
-        "Missing comma, semicolon, or closing bracket",
-        "Wrong use of arrow function or template literal",
-        "Unescaped quote in string"
-      ];
-    }
-
-    return ["Review the error context and check file structure."];
+  private truncate(text: string, maxLength: number): string {
+    if (text.length <= maxLength) return text;
+    return text.substring(0, maxLength) + '\n... (обрізано)';
   }
 }
-
-// Не реєструємо через registerTool — використовується автоматична реєстрація через імпорт у index.ts

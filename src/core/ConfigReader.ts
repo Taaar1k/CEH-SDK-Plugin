@@ -1,6 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+// Прибираємо залежність від yaml — конфіг простий, можна YAML парсити вручну
+// або залишити yaml якщо вже в deps
+
 let yaml: any;
 try {
   yaml = require('yaml');

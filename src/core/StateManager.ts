@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { CehState, FilePlanItem } from './types';
 
 export class StateManager {
   private readonly statePath: string;
@@ -8,25 +9,24 @@ export class StateManager {
     this.statePath = path.join(workspaceRoot, '.ceh-state.json');
   }
 
-  public getState(): any {
+  public getState(): CehState {
     if (!fs.existsSync(this.statePath)) {
       return this.resetState();
     }
 
     const content = fs.readFileSync(this.statePath, 'utf8');
     try {
-      return JSON.parse(content);
+      return JSON.parse(content) as CehState;
     } catch (e) {
       console.error('Помилка парсингу .ceh-state.json, скидаю до початкового стану.');
       return this.resetState();
     }
   }
 
-  public updateState(newState: any): void {
+  public updateState(newState: CehState): void {
     const tempPath = this.statePath + '.tmp';
-    
+
     try {
-      // Атомарний запис через тимчасовий файл
       fs.writeFileSync(tempPath, JSON.stringify(newState, null, 2), 'utf8');
       fs.renameSync(tempPath, this.statePath);
     } catch (e) {
@@ -34,8 +34,8 @@ export class StateManager {
     }
   }
 
-  public resetState(): any {
-    const initialState = {
+  public resetState(): CehState {
+    const initialState: CehState = {
       task_id: `ceh-${Date.now()}`,
       status: 'IN_PROGRESS',
       current_phase: 'INITIAL',

@@ -21,7 +21,7 @@ export async function toolsProvider(ctl: ToolsProviderController) {
   const stateManager = new StateManager(workspaceRoot);
   const fileOps = new FileOps(workspaceRoot);
   const gitManager = new GitManager(workspaceRoot);
-  const commandRunner = new CommandRunner(configReader.getAllowedCommands());
+  const commandRunner = new CommandRunner(configReader.getAllowedCommands(), workspaceRoot);
 
   const orchestrator = new CehOrchestrator(stateManager, configReader);
   const architect = new CehArchitect(stateManager);

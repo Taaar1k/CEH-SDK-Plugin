@@ -41,13 +41,6 @@ export class CehArchitect {
 
     return `[SYSTEM: Ти Архітектор. План збережено в стейт.]
 
-✅ План (${proposed_file_plan.length} файлів):
-${planList}
-
-🎯 Definition of Done:
-${dodList}
-
-➡️ Виклич ceh_coder для першого файлу: \`${proposed_file_plan[0]}\`
-Або ceh_researcher, якщо треба спочатку вивчити існуючий код.`;
+✅ План (${proposed_file_plan.length} файлів):\n${planList}\n\n🎯 Definition of Done:\n${dodList}\n\n➡️ Виклич ceh_coder для першого файлу: \`${proposed_file_plan[0]}\`\nАбо ceh_researcher, якщо треба спочатку вивчити існуючий код.`;
   }
 }

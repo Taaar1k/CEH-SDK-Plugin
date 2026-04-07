@@ -1,3 +1,5 @@
+// src/core/types.ts
+
 export interface FilePlanItem {
   path: string;
   status: 'pending' | 'completed' | 'failed';

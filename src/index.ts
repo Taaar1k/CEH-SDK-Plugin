@@ -82,19 +82,13 @@ export async function toolsProvider(ctl: ToolsProviderController) {
     }),
     tool({
       name: 'ceh_coder',
-      description: 'Програміст — генерує та редагує код за запитом. Працюй з new_hypotheses замість fix_hypothesis/new_code для точнішої діагностики.',
+      description: 'Програміст — створює/редагує файл. Обов\'язково вкажи reason (чому) та new_code (що).',
       parameters: {
         file_path: z.string(),
-         action: z.enum(["create_file", "replace_block", "append"]),
-         fix_hypothesis: z.string().optional(), // Залишаємо для сумісності
-         search_string: z.string().optional(),
-         new_code: z.string().optional(),
-         new_hypotheses: z.array(
-           z.object({
-             reason: z.string(),
-             code: z.string()
-           })
-         ).optional()
+        action: z.enum(["create_file", "replace_block", "append"]),
+        search_string: z.string().optional(),
+        new_code: z.string(),
+        reason: z.string()
       },
       implementation: async (params: any) => {
         const res = await coder.call(params);

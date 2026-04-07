@@ -2,10 +2,11 @@ import { StateManager } from '../core/StateManager';
 import { FileOps } from '../core/FileOps';
 import { CommandRunner } from '../core/CommandRunner';
 import { traceAgentCall } from '../core/telemetry';
+import { CehState, ErrorHistoryEntry } from '../core/types';
 
 export class CehCoder {
   name = 'ceh_coder';
-  description = 'Хірургічно редагує або створює файл. Обов’язково використовуй new_hypotheses з детальними гіпотезами.';
+  description = 'Створює або редагує файл. Для кожної зміни потрібна гіпотеза (reason) та код (code).';
 
   constructor(
     private stateManager: StateManager,
@@ -16,196 +17,81 @@ export class CehCoder {
   async call({
     file_path,
     action,
-    fix_hypothesis,
     search_string,
     new_code,
-    new_hypotheses
+    reason
   }: {
     file_path: string;
     action: 'create_file' | 'replace_block' | 'append';
-    fix_hypothesis?: string; // залишаємо для зворотної сумісності
     search_string?: string;
-    new_code?: string;
-    new_hypotheses?: Array<{ reason: string; code: string }>;
+    new_code: string;
+    reason: string;
   }): Promise<string> {
     return traceAgentCall('coder', async () => {
+      // Валідація
+      if (!reason || reason.trim().length < 10) {
+        return 'ПОМИЛКА: Поле "reason" обов\'язкове (мін. 10 символів). Поясни ЧОМУ ти робиш цю зміну.';
+      }
+
+      if (!new_code || new_code.trim().length === 0) {
+        return 'ПОМИЛКА: Поле "new_code" порожнє. Передай код.';
+      }
+
+      if (action === 'replace_block' && (!search_string || search_string.trim().length === 0)) {
+        return 'ПОМИЛКА: Для "replace_block" потрібен "search_string" — фрагмент коду який замінити.';
+      }
+
       const state = this.stateManager.getState();
-
-      // Якщо є нова схема з гіпотезами — працюємо через неї
-      if (new_hypotheses && new_hypotheses.length > 0) {
-        // Завантажуємо історію помилок для підказок
-        const history = await this.loadErrorHistory();
-
-        for (const hypothesis of new_hypotheses) {
-          try {
-            // Якщо ця сама помилка вже була — додаємо її рішення як першу гіпотезу
-            const errorContext = state.current_error_context;
-            if (errorContext && history.length > 0) {
-              const knownSolution = history.find(h => errorContext.includes(h.error_type));
-              if (knownSolution) {
-                hypothesis.reason = `Раніше ця ж помилка була в файлі ${knownSolution.file_pattern} — використовуємо той самий фікс.`;
-                hypothesis.code = knownSolution.solution;
-              }
-            }
-
-            // Застосовуємо код
-            if (action === 'create_file') {
-              this.fileOps.writeFileSafe(file_path, hypothesis.code);
-            } else if (action === 'replace_block') {
-              const currentContent = this.fileOps.readFileSafe(file_path);
-              const updatedContent = currentContent.replace(search_string!, hypothesis.code);
-              this.fileOps.writeFileSafe(file_path, updatedContent);
-            } else if (action === 'append') {
-              const currentContent = this.fileOps.readFileSafe(file_path);
-              const updatedContent = currentContent + '\n' + hypothesis.code;
-              this.fileOps.writeFileSafe(file_path, updatedContent);
-            }
-
-            // Оновлюємо статус файлу в плані
-            const fileIndex = state.file_plan.findIndex((f: any) => f.path === file_path);
-            if (fileIndex >= 0) {
-              state.file_plan[fileIndex].status = 'completed';
-            } else {
-              state.file_plan.push({ path: file_path, status: 'completed' });
-            }
-
-            this.stateManager.updateState(state);
-
-            // Викликаємо QA для перевірки — це ключовий крок!
-            const qaResult = await this.commandRunner.runCommand('tsc --noEmit');
-            if (!qaResult.stderr && !qaResult.stdout.includes('error') && !qaResult.stdout.includes('ERROR')) {
-              // Успіх! Зберігаємо рішення в історії
-              this.addToErrorHistory({
-                error_type: 'Fixed by hypothesis',
-                solution: hypothesis.reason,
-                file_pattern: file_path,
-                commit_hash: state.last_commit_hash || 'unknown'
-              });
-              return '[SYSTEM: Ти Senior Розробник. Пиши мінімалістичний код. Роби точні точкові заміни.]\n\nЗміна застосована та підтверджена QA. ВИКЛИЧ ceh_qa ДЛЯ ПЕРЕВІРКИ (вона поверне успіх). Не пиши текст юзеру!';
-            }
-          } catch (err) {
-            // Якщо помилка — продовжуємо наступну гіпотезу
-            continue;
-          }
-        }
-
-        // Якщо всі гіпотези невдали — збільшуємо лічильник і повертаємо помилку
-        state.iteration_count = (state.iteration_count || 0) + 1;
-        this.stateManager.updateState(state);
-        return `❌ Усі гіпотези невдали. Спроба ${state.iteration_count}/5. Виклич ceh_qa, щоб отримати детальну помилку.`;
-      }
-
-      // ПІДТРИМКА ЗАСТАРІЛОЇ СХЕМИ — для зворотної сумісності (випадково залишилось з v5.0)
-      if (!fix_hypothesis || fix_hypothesis.trim().length < 10) {
-        return 'ПОМИЛКА: Поле "fix_hypothesis" обов’язкове і має бути детальним (мінімум 10 символів).';
-      }
-
-      // Записуємо гіпотезу в стан — для аналізу під час зациклення
-      state.last_fix_hypothesis = fix_hypothesis;
-      this.stateManager.updateState(state);
+      state.last_fix_hypothesis = reason;
 
       try {
-        if (action === 'create_file') {
-          // Створюємо файл, якщо його немає
-          this.fileOps.writeFileSafe(file_path, new_code!);
-          
-          // Оновлюємо план: відмічаємо файл як завершений
-          const fileIndex = state.file_plan.findIndex((f: any) => f.path === file_path);
-          if (fileIndex >= 0) {
-            state.file_plan[fileIndex].status = 'completed';
-          } else {
-            state.file_plan.push({ path: file_path, status: 'completed' });
-          }
+        this.applyCode(file_path, action, new_code, search_string);
+        this.markFileCompleted(state, file_path);
+        this.stateManager.updateState(state);
 
-          this.stateManager.updateState(state);
-          return '[SYSTEM: Ти Senior Розробник. Пиши мінімалістичний код. Роби точні точкові заміни.]\n\nФайл створено та відзначений як завершений у плані. ВИКЛИЧ ceh_qa ДЛЯ ПЕРЕВІРКИ. Не пиши текст юзеру!';
-        }
-
-        if (action === 'replace_block') {
-          // Читаємо файл
-          const currentContent = this.fileOps.readFileSafe(file_path);
-          
-          // Перевіряємо, чи знайдено шаблон
-          if (!currentContent.includes(search_string!)) {
-            return `ПОМИЛКА: Шматок коду для заміни не знайдено в ${file_path}. Спробуй використати більший або точніший фрагмент.\nТвоя гіпотеза: ${fix_hypothesis}`;
-          }
-
-          // Застосовуємо зміну
-          const updatedContent = currentContent.replace(search_string!, new_code!);
-          this.fileOps.writeFileSafe(file_path, updatedContent);
-
-          // Оновлюємо план
-          const fileIndex = state.file_plan.findIndex((f: any) => f.path === file_path);
-          if (fileIndex >= 0) {
-            state.file_plan[fileIndex].status = 'completed';
-          } else {
-            state.file_plan.push({ path: file_path, status: 'completed' });
-          }
-
-          this.stateManager.updateState(state);
-          return '[SYSTEM: Ти Senior Розробник. Пиши мінімалістичний код. Роби точні точкові заміни.]\n\nЗміна застосована. ВИКЛИЧ ceh_qa ДЛЯ ПЕРЕВІРКИ. Не пиши текст юзеру!';
-        }
-
-        if (action === 'append') {
-          const currentContent = this.fileOps.readFileSafe(file_path);
-          const updatedContent = currentContent + '\n' + new_code!;
-          this.fileOps.writeFileSafe(file_path, updatedContent);
-
-          // Оновлюємо план — вважаємо, що додавання завершене
-          const fileIndex = state.file_plan.findIndex((f: any) => f.path === file_path);
-          if (fileIndex >= 0) {
-            state.file_plan[fileIndex].status = 'completed';
-          } else {
-            state.file_plan.push({ path: file_path, status: 'completed' });
-          }
-
-          this.stateManager.updateState(state);
-          return '[SYSTEM: Ти Senior Розробник. Пиши мінімалістичний код. Роби точні точкові заміни.]\n\nКод додано. ВИКЛИЧ ceh_qa ДЛЯ ПЕРЕВІРКИ. Не пиши текст юзеру!';
-        }
-
-        return 'ПОМИЛКА: Невідома дія.';
+        return '[SYSTEM: Зміна застосована.]\n\n✅ Файл оновлено. ВИКЛИЧ ceh_qa ДЛЯ ПЕРЕВІРКИ.';
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
-        return `ПОМИЛКА під час редагування файлу: ${msg}`;
+
+        if (msg.includes('не знайдено в')) {
+          return `ПОМИЛКА: ${msg}\nПорада: Використай ceh_researcher щоб прочитати файл і знайти точний фрагмент.`;
+        }
+
+        return `ПОМИЛКА: ${msg}`;
       }
     });
   }
 
-  // Допоміжний метод для збереження успішного рішення в історії
-  private async addToErrorHistory(entry: { error_type: string; solution: string; file_pattern: string; commit_hash: string }) {
-    try {
-      const historyPath = './workspace/.error-history.json';
-      let history = [];
-      if (this.fileOps.fileExists(historyPath)) {
-        const content = this.fileOps.readFileSafe(historyPath);
-        history = JSON.parse(content) || [];
-      }
-
-      history.push({
-        ...entry,
-        timestamp: new Date().toISOString()
-      });
-
-      this.fileOps.writeFileSafe(historyPath, JSON.stringify(history, null, 2));
-    } catch (err) {
-      console.warn('⚠️ Не вдалося зберегти рішення в історії помилок:', err);
+  private applyCode(filePath: string, action: string, newCode: string, searchString?: string): void {
+    if (action === 'create_file') {
+      this.fileOps.writeFileSafe(filePath, newCode);
+      return;
     }
+
+    const currentContent = this.fileOps.readFileSafe(filePath);
+
+    if (action === 'replace_block') {
+      if (!currentContent.includes(searchString!)) {
+        throw new Error(`Шматок коду для заміни не знайдено в ${filePath}. Спробуй точніший фрагмент.`);
+      }
+      this.fileOps.writeFileSafe(filePath, currentContent.replace(searchString!, newCode));
+      return;
+    }
+
+    if (action === 'append') {
+      this.fileOps.writeFileSafe(filePath, currentContent + '\n' + newCode);
+      return;
+    }
+
+    throw new Error(`Невідома дія: ${action}`);
   }
 
-  // Завантажує історію помилок з файлу
-  private async loadErrorHistory(): Promise<Array<{ error_type: string; solution: string; file_pattern: string; commit_hash: string; timestamp: string }>> {
-    const historyPath = './workspace/.error-history.json';
-    if (!this.fileOps.fileExists(historyPath)) {
-      return [];
-    }
-    try {
-      const content = this.fileOps.readFileSafe(historyPath);
-      return JSON.parse(content) || [];
-    } catch (e) {
-      console.warn('⚠️ Не вдалося завантажити історію помилок:', e);
-      return [];
+  private markFileCompleted(state: CehState, filePath: string): void {
+    const idx = state.file_plan.findIndex(f => f.path === filePath);
+    if (idx >= 0) {
+      state.file_plan[idx].status = 'completed';
+    } else {
+      state.file_plan.push({ path: filePath, status: 'completed' });
     }
   }
 }
-
-// Не реєструємо через registerTool — використовується автоматична реєстрація через імпорт у index.ts

@@ -57,7 +57,6 @@ class StateManager {
     updateState(newState) {
         const tempPath = this.statePath + '.tmp';
         try {
-            // Атомарний запис через тимчасовий файл
             fs.writeFileSync(tempPath, JSON.stringify(newState, null, 2), 'utf8');
             fs.renameSync(tempPath, this.statePath);
         }

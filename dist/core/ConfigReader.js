@@ -32,29 +32,54 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ConfigReader = void 0;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-const yaml_1 = __importDefault(require("yaml"));
+// Прибираємо залежність від yaml — конфіг простий, можна YAML парсити вручну
+// або залишити yaml якщо вже в deps
+let yaml;
+try {
+    yaml = require('yaml');
+}
+catch {
+    yaml = null;
+}
+const DEFAULT_CONFIG = {
+    workspace_root: './workspace',
+    allowed_commands: ['tsc', 'npm', 'node', 'pytest', 'npx'],
+    agents_prompts: {},
+};
 class ConfigReader {
     config;
     configPath;
     constructor(workspaceRoot) {
         this.configPath = path.join(workspaceRoot, '.ceh-config.yaml');
-        this.loadConfig();
+        this.config = this.loadConfig();
     }
     loadConfig() {
         if (!fs.existsSync(this.configPath)) {
-            throw new Error(`Файл конфігурації не знайдено: ${this.configPath}`);
+            console.warn(`⚠️ Конфіг не знайдено: ${this.configPath}. Використовую дефолтні значення.`);
+            return { ...DEFAULT_CONFIG };
         }
-        const configContent = fs.readFileSync(this.configPath, 'utf8');
-        this.config = yaml_1.default.parse(configContent);
-        if (!this.config.workspace_root || !this.config.allowed_commands || !this.config.agents_prompts) {
-            throw new Error('Некоректний .ceh-config.yaml: відсутні обов’язкові поля');
+        try {
+            const configContent = fs.readFileSync(this.configPath, 'utf8');
+            if (yaml) {
+                const parsed = yaml.parse(configContent);
+                return {
+                    workspace_root: parsed.workspace_root || DEFAULT_CONFIG.workspace_root,
+                    allowed_commands: parsed.allowed_commands || DEFAULT_CONFIG.allowed_commands,
+                    agents_prompts: parsed.agents_prompts || DEFAULT_CONFIG.agents_prompts,
+                };
+            }
+            else {
+                console.warn('⚠️ yaml пакет не знайдено. Використовую дефолтні значення.');
+                return { ...DEFAULT_CONFIG };
+            }
+        }
+        catch (e) {
+            console.error(`❌ Помилка читання конфігу: ${e instanceof Error ? e.message : String(e)}. Дефолт.`);
+            return { ...DEFAULT_CONFIG };
         }
     }
     getWorkspaceRoot() {
@@ -64,7 +89,7 @@ class ConfigReader {
         return this.config.allowed_commands;
     }
     getAgentPrompts() {
-        return this.config.agents_prompts || {};
+        return this.config.agents_prompts;
     }
 }
 exports.ConfigReader = ConfigReader;

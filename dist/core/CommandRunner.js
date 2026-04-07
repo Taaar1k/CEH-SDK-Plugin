@@ -4,12 +4,15 @@ exports.CommandRunner = void 0;
 const child_process_1 = require("child_process");
 class CommandRunner {
     allowedCommands;
-    constructor(allowedCommands) {
+    defaultCwd;
+    timeoutMs;
+    constructor(allowedCommands, cwd = '.', timeoutMs = 30000) {
         this.allowedCommands = allowedCommands;
+        this.defaultCwd = cwd;
+        this.timeoutMs = timeoutMs;
     }
-    runCommand(command) {
-        return new Promise((resolve, reject) => {
-            // Перевіряємо, чи команда дозволена
+    runCommand(command, cwd) {
+        return new Promise((resolve) => {
             const cmdName = command.split(' ')[0];
             if (!this.allowedCommands.includes(cmdName)) {
                 resolve({
@@ -18,9 +21,16 @@ class CommandRunner {
                 });
                 return;
             }
-            (0, child_process_1.exec)(command, (error, stdout, stderr) => {
-                if (error) {
-                    resolve({ stdout, stderr }); // Не викидаємо помилку — QA має її обробити
+            (0, child_process_1.exec)(command, {
+                cwd: cwd || this.defaultCwd,
+                timeout: this.timeoutMs,
+                maxBuffer: 1024 * 1024, // 1MB
+            }, (error, stdout, stderr) => {
+                if (error && error.killed) {
+                    resolve({
+                        stdout: '',
+                        stderr: `TIMEOUT: Command '${command}' killed after ${this.timeoutMs}ms`
+                    });
                     return;
                 }
                 resolve({ stdout, stderr });

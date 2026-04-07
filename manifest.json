@@ -1,0 +1,10 @@
+{
+  "name": "ceh-plugin",
+  "owner": "tarik",
+  "type": "plugin",
+  "version": "1.0.0",
+  "description": "Автономний конвеєр розробки C.E.H.",
+  "runner": "node",
+  "main": "dist/index.js"
+}
+

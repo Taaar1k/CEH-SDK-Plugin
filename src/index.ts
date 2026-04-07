@@ -32,21 +32,16 @@ export async function toolsProvider(ctl: ToolsProviderController) {
 
   const agentPrompts = configReader.getAgentPrompts();
 
-  function applySystemPrompt(result: string | void, roleKey: string): string {
-    if (!result) return "";
+  function applySystemPrompt(result: string, roleKey: string): string {
     const systemPrompt = agentPrompts[roleKey];
-    if (!systemPrompt) {
-      console.warn(`⚠️ Промпт для агента '${roleKey}' не знайдено в конфігу.`);
-      return String(result);
-    }
+    if (!systemPrompt) return result;
     return `[SYSTEM: ${systemPrompt}]\n\n${result}`;
   }
 
-  // РЕЄСТРАЦІЯ ІНСТРУМЕНТІВ (БЕЗ z.object, ТІЛЬКИ ПРЯМІ ПОЛЯ)
   return [
     tool({
       name: 'ceh_orchestrator',
-      description: 'Оркестратор C.E.H. — приймає запит користувача і розподіляє завдання.',
+      description: 'Оркестратор — приймає запит, створює задачу, комітить поточний стан.',
       parameters: {
         user_request: z.string()
       },
@@ -55,34 +50,37 @@ export async function toolsProvider(ctl: ToolsProviderController) {
         return applySystemPrompt(res, 'orchestrator');
       },
     }),
+
     tool({
       name: 'ceh_architect',
-      description: 'Архітектор — формує структуру проекту, генерує плани.',
+      description: 'Архітектор — зберігає план файлів і Definition of Done. Модель САМА вирішує які файли створити.',
       parameters: {
         proposed_file_plan: z.array(z.string()),
-         definition_of_done: z.array(z.string())
+        definition_of_done: z.array(z.string())
       },
       implementation: async (params: any) => {
         const res = await architect.call(params);
         return applySystemPrompt(res, 'architect');
       },
     }),
+
     tool({
       name: 'ceh_researcher',
-      description: 'Дослідник — шукає інформацію в мережі або локальних файлах.',
+      description: 'Дослідник — читає файл повністю або витягує скелет (сигнатури).',
       parameters: {
         file_path: z.string(),
-         mode: z.enum(["full", "outline"]),
-         query: z.string().optional()
+        mode: z.enum(["full", "outline"]),
+        query: z.string().optional()
       },
       implementation: async (params: any) => {
         const res = await researcher.call(params);
         return applySystemPrompt(res, 'researcher');
       },
     }),
+
     tool({
       name: 'ceh_coder',
-      description: 'Програміст — створює/редагує файл. Обов\'язково вкажи reason (чому) та new_code (що).',
+      description: 'Програміст — створює/редагує файл. reason = чому, new_code = що.',
       parameters: {
         file_path: z.string(),
         action: z.enum(["create_file", "replace_block", "append"]),
@@ -95,9 +93,10 @@ export async function toolsProvider(ctl: ToolsProviderController) {
         return applySystemPrompt(res, 'coder');
       },
     }),
+
     tool({
       name: 'ceh_qa',
-      description: 'Тестувальник — виконує тести, перевіряє роботоспроможність коду.',
+      description: 'QA — запускає команду, класифікує помилки, зупиняє при зацикленні.',
       parameters: {
         command_to_run: z.string()
       },
@@ -106,12 +105,13 @@ export async function toolsProvider(ctl: ToolsProviderController) {
         return applySystemPrompt(res, 'qa');
       },
     }),
+
     tool({
       name: 'ceh_ask_human',
-      description: 'Запитати людину — зупиняє автоматичний процес і чекає на ввід.',
+      description: 'Зупиняє процес і запитує користувача.',
       parameters: {
         question_to_user: z.string(),
-         reason: z.enum(["needs_approval", "fatal_error", "clarification"])
+        reason: z.enum(["needs_approval", "fatal_error", "clarification"])
       },
       implementation: async (params: any) => {
         const res = await askHuman.call(params);
@@ -123,5 +123,5 @@ export async function toolsProvider(ctl: ToolsProviderController) {
 
 export async function main(context: PluginContext) {
   context.withToolsProvider(toolsProvider);
-  console.log('✅ C.E.H. плагін завантажено та інструменти зареєстровано!');
+  console.log('✅ C.E.H. v2.0 плагін завантажено!');
 }
